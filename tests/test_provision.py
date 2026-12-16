@@ -51,9 +51,12 @@ SOURCE_IP = "192.0.2.10"
 SOURCE_PORT = 40000
 CHALLENGE = "@@000000020261204120000123456789"
 RANDOM = "48271056"
+STBTYPE = "DEMO-BOX 47"
+STB_UA = "ExampleTV/1.0 (Linux; Android 7.1; DEMO-BOX 47 Build/EXAMPLE) ExampleBrowser/1.0"
 REFERER = (
     f"http://{EPG_IP}:8082/iptvepg/platform/getencrypttoken.jsp"
-    f"?UserID={UID}&STBID={STBID}"
+    f"?UserID={UID}&Action=Login&TerminalFlag=1&TerminalOsType=0"
+    f"&STBID={STBID}&stbtype=DEMO-BOX%2047"
 )
 
 
@@ -72,6 +75,7 @@ def http_request() -> bytes:
         f"POST /iptvepg/platform/auth.jsp?{query} HTTP/1.1\r\n"
         f"Host: {EPG_IP}:{EPG_PORT}\r\n"
         "Content-Type: application/x-www-form-urlencoded\r\n"
+        f"User-Agent: {STB_UA}\r\n"
         f"Referer: {REFERER}\r\n"
         f"Content-Length: {len(body)}\r\n\r\n"
     ).encode()
@@ -179,6 +183,40 @@ def test_interface_parsers() -> None:
     assert info is not None and info[6] == b"payload"
 
 
+def test_profile_validation() -> None:
+    parsed = provision._message_from_buffer(bytearray(http_request()))
+    assert parsed is not None
+    headers, method, target, body, _ = parsed
+
+    def rejected(new_headers: dict[str, str], new_target: str, fragment: str) -> None:
+        try:
+            provision._auth_request_from_http(
+                new_headers, method, new_target, body
+            )
+        except provision.ProvisionError as exc:
+            assert fragment in str(exc), (fragment, str(exc))
+        else:
+            raise AssertionError(f"accepted invalid profile: {fragment}")
+
+    missing_ua = dict(headers)
+    missing_ua.pop("user-agent")
+    rejected(missing_ua, target, "User-Agent")
+
+    missing_model = dict(headers)
+    missing_model["referer"] = REFERER.replace("&stbtype=DEMO-BOX%2047", "")
+    rejected(missing_model, target, "stbtype")
+
+    wrong_flag = dict(headers)
+    wrong_flag["referer"] = REFERER.replace("TerminalFlag=1", "TerminalFlag=0")
+    rejected(wrong_flag, target, "TerminalFlag")
+
+    injected_ua = dict(headers)
+    injected_ua["user-agent"] = "ExampleTV/1.0\r\nInjected: yes"
+    rejected(injected_ua, target, "stb_ua")
+
+    rejected(headers, target.replace("ipVersion=4", "ipVersion=6"), "ipVersion")
+
+
 def test_end_to_end(pcap: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="iptv-provision-test-") as temporary:
         base = Path(temporary)
@@ -196,7 +234,7 @@ def test_end_to_end(pcap: Path) -> None:
         )
         assert result.returncode == 0, result.stderr
         output = result.stdout + result.stderr
-        for secret in (KEY, EQUIVALENT, UID, STBID):
+        for secret in (KEY, EQUIVALENT, UID, STBID, STBTYPE, STB_UA):
             assert secret not in output, secret
 
         target = config_dir / "user.conf"
@@ -207,6 +245,8 @@ def test_end_to_end(pcap: Path) -> None:
         assert values == {
             "user_id": UID,
             "stbid": STBID,
+            "stbtype": STBTYPE,
+            "stb_ua": STB_UA,
             "lan_ip": LAN,
             "mac": MAC_HEX,
             "stb_ip": STB_IP,
@@ -276,6 +316,7 @@ def main() -> int:
         bytes.fromhex("00" * 8) + DES.new(KEY.encode(), DES.MODE_ECB).encrypt(provision.KNOWN_PLAINTEXT_BLOCK)
     ) == EQUIVALENT
     test_interface_parsers()
+    test_profile_validation()
     with tempfile.TemporaryDirectory(prefix="iptv-provision-test-") as temporary:
         pcap = Path(temporary) / "auth.pcap"
         pcap.write_bytes(pcap_bytes())

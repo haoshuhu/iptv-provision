@@ -62,6 +62,8 @@ CAPTURE_BUFSIZE = 65536
 CONFIG_FIELDS = (
     "user_id",
     "stbid",
+    "stbtype",
+    "stb_ua",
     "lan_ip",
     "mac",
     "stb_ip",
@@ -126,6 +128,8 @@ class AuthRequest:
     easip: str
     networkid: str
     serterminalno: str
+    stbtype: str
+    stb_ua: str
     referer_user_id: Optional[str] = None
     referer_stbid: Optional[str] = None
 
@@ -163,6 +167,19 @@ def validate_text(value: str, name: str, limit: int) -> str:
         raise ProvisionError(f"{name} 只能包含不含空白的可打印 ASCII 字符")
     if "$" in value:
         raise ProvisionError(f"{name} 含协议分隔符")
+    return value
+
+
+def validate_profile_text(value: str, name: str, limit: int) -> str:
+    """Validate a value replayed in an HTTP header or an encoded parameter."""
+    if not value:
+        raise ProvisionError(f"缺少 {name}")
+    if len(value) >= limit:
+        raise ProvisionError(f"{name} 过长")
+    if value != value.strip():
+        raise ProvisionError(f"{name} 不能有首尾空白")
+    if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in value):
+        raise ProvisionError(f"{name} 只能包含可打印 ASCII 字符")
     return value
 
 
@@ -763,23 +780,44 @@ def _auth_request_from_http(
     serterminalno = validate_text(
         query_fields["serterminalno"], "serterminalno", 32
     )
+    if "ipVersion" in query_fields and query_fields["ipVersion"] != "4":
+        raise ProvisionError("auth.jsp 的 ipVersion 与当前支持的登录流程不一致")
+    user_agent = headers.get("user-agent")
+    if not user_agent:
+        raise ProvisionError("auth.jsp 缺少 User-Agent，无法生成机顶盒 UA")
+    stb_ua = validate_profile_text(user_agent, "stb_ua", 512)
 
     referer_user_id: Optional[str] = None
     referer_stbid: Optional[str] = None
     referer = headers.get("referer")
-    if referer:
-        from urllib.parse import urlsplit
+    if not referer:
+        raise ProvisionError("auth.jsp 缺少 Referer，无法读取机顶盒型号")
+    from urllib.parse import urlsplit
 
-        ref = urlsplit(referer)
-        if ref.path != GET_TOKEN_PATH:
-            raise ProvisionError("Referer 不是挑战请求地址")
-        ref_fields = _parse_form(ref.query) if ref.query else {}
-        if ref_fields.get("UserID"):
-            referer_user_id = validate_text(ref_fields["UserID"], "Referer UserID", 128)
-            if referer_user_id != user_id:
-                raise ProvisionError("Referer 中的 UserID 与鉴权表单不一致")
-        if ref_fields.get("STBID"):
-            referer_stbid = validate_text(ref_fields["STBID"], "Referer STBID", 128)
+    ref = urlsplit(referer)
+    if ref.path != GET_TOKEN_PATH:
+        raise ProvisionError("Referer 不是挑战请求地址")
+    ref_fields = _parse_form(ref.query) if ref.query else {}
+    if ref_fields.get("UserID"):
+        referer_user_id = validate_text(ref_fields["UserID"], "Referer UserID", 128)
+        if referer_user_id != user_id:
+            raise ProvisionError("Referer 中的 UserID 与鉴权表单不一致")
+    if ref_fields.get("STBID"):
+        referer_stbid = validate_text(ref_fields["STBID"], "Referer STBID", 128)
+    fixed_fields = {
+        "Action": "Login",
+        "TerminalFlag": "1",
+        "TerminalOsType": "0",
+    }
+    for name, expected in fixed_fields.items():
+        if name in ref_fields and ref_fields[name] != expected:
+            raise ProvisionError(
+                f"Referer 中的 {name} 与当前支持的挑战流程不一致"
+            )
+    stbtype = ref_fields.get("stbtype")
+    if not stbtype:
+        raise ProvisionError("Referer 中缺少 stbtype，无法生成机顶盒型号")
+    stbtype = validate_profile_text(stbtype, "stbtype", 128)
 
     return AuthRequest(
         user_id=user_id,
@@ -788,6 +826,8 @@ def _auth_request_from_http(
         easip=easip,
         networkid=networkid,
         serterminalno=serterminalno,
+        stbtype=stbtype,
+        stb_ua=stb_ua,
         referer_user_id=referer_user_id,
         referer_stbid=referer_stbid,
     )
@@ -943,6 +983,8 @@ def recover_profile(request: AuthRequest) -> RecoveredProfile:
         raise ProvisionError("签名中的 STBID 与 Referer 不一致，拒绝生成配置")
     validate_text(user_id, "user_id", 128)
     validate_text(stbid, "stbid", 128)
+    stbtype = validate_profile_text(request.stbtype, "stbtype", 128)
+    stb_ua = validate_profile_text(request.stb_ua, "stb_ua", 512)
     lan_ip = validate_ipv4(lan_ip, "lan_ip")
     mac_hex = validate_mac(mac)
     if request.referer_stbid is not None:
@@ -950,6 +992,8 @@ def recover_profile(request: AuthRequest) -> RecoveredProfile:
     values = {
         "user_id": user_id,
         "stbid": stbid,
+        "stbtype": stbtype,
+        "stb_ua": stb_ua,
         "lan_ip": lan_ip,
         "mac": mac_hex,
         "stb_ip": validate_ipv4(request.stb_ip, "stb_ip"),
@@ -966,8 +1010,8 @@ def recover_profile(request: AuthRequest) -> RecoveredProfile:
 def _render_config(values: dict[str, str]) -> bytes:
     lines = [
         "# 天津联通 IPTV 本机私有配置",
-        "# 由 iptv-provision 从本户获授权机顶盒的鉴权请求生成。",
-        "# 含业务密钥，仅限本机使用；不要上传、转发或提交到版本库。",
+        "# 由 iptv-provision 从本户获授权机顶盒的首次鉴权请求生成。",
+        "# 含业务密钥、机顶盒型号和 UA，仅限本机使用；不要上传、转发或提交到版本库。",
         "# DES 会忽略密钥每字节的最低位；des_key 是可完成同一鉴权的等价 8 位密钥。",
     ]
     for name in CONFIG_FIELDS:
@@ -1367,7 +1411,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(
         "已捕获鉴权请求：账号 "
         + mask_id(request.user_id)
-        + "，正在本地匹配 8 位业务密钥..."
+        + "，正在本地匹配 8 位业务密钥并提取型号/UA..."
     )
     profile = recover_profile(request)
     data = _render_config(profile.values)
