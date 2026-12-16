@@ -101,7 +101,7 @@ Windows cmd 下把 `python3` 换成 `py -3`，路径按 Windows 写法书写。
 
 工具只接收所选网卡上“发往 EPG 的 `auth.jsp` POST 请求”，通过 BPF 过滤目的 IP 和端口，在内存中重组 TCP 流，不把原始流量写入磁盘。
 
-程序不联系 Portal，也不需要挑战响应。`authenticator` 的明文里包含挑战、随机数、UserID、STBID、LAN IP 和 MAC，这些字段从抓到的鉴权请求解密得到；`StbIP`、`easip`、`networkid`、`serterminalno` 直接取自请求。请求头里的 `User-Agent` 成为 `stb_ua`；Referer 必须是指向取挑战地址的 `getencrypttoken.jsp`，其中的 `stbtype` 成为机顶盒型号。工具还会核对 Referer 中可见的 `Action`、`TerminalFlag`、`TerminalOsType` 以及认证地址中的 `ipVersion` 是否仍是当前支持的流程值，不符时拒绝生成。因此镜像方向需要包含机顶盒发往 EPG 的出向流量，并保留完整的 auth.jsp 请求头。
+程序不联系 Portal，也不需要挑战响应。`authenticator` 的明文里包含挑战、随机数、UserID、STBID、LAN IP 和 MAC，这些字段从抓到的鉴权请求解密得到；`StbIP`、`easip`、`networkid`、`serterminalno` 直接取自请求。请求头里的 `User-Agent` 成为 `stb_ua`；Referer 必须是指向取挑战地址的 `getencrypttoken.jsp`，其中的 `stbtype` 成为机顶盒型号。既有探测中只改 Referer 里的 `STBID`、`stbtype`、`TerminalFlag`、`TerminalOsType` 并不影响平台鉴权，因此工具不把这些 Referer 副本当作登录参数，也不会因为其中的 `Action`、`TerminalFlag`、`TerminalOsType` 与某个固定值不同而拒绝生成。工具仍核对认证请求 URL 中的 `ipVersion` 是否为网关当前支持的 4，不符时拒绝生成。因此镜像方向需要包含机顶盒发往 EPG 的出向流量，并保留完整的 auth.jsp 请求头。
 
 第一步开启端口镜像，将镜像端口连接到本机特定网卡上（或使用iptv抓包器硬件，pdd就有卖，十几块一个，先连好上下行通信口分别接到机顶盒和光猫，之后将镜像口连接本机特定网卡)，第二步启动抓包，第三步再让目标机顶盒彻底断电并开机一次，就会重新发起鉴权。窗口内只处理第一条符合 `--user-id` 的请求；未指定 `--user-id` 时处理捕获到的第一条 `auth.jsp` 请求。生产环境建议指定 `--user-id`，避免镜像口同时存在多个机顶盒流量时取错对象。
 

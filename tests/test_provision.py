@@ -206,9 +206,17 @@ def test_profile_validation() -> None:
     missing_model["referer"] = REFERER.replace("&stbtype=DEMO-BOX%2047", "")
     rejected(missing_model, target, "stbtype")
 
-    wrong_flag = dict(headers)
-    wrong_flag["referer"] = REFERER.replace("TerminalFlag=1", "TerminalFlag=0")
-    rejected(wrong_flag, target, "TerminalFlag")
+    # The Referer is not an authentication parameter.  Values copied into it
+    # must not be used to reject an otherwise valid captured auth request.
+    for old, new in (
+        ("Action=Login", "Action=Other"),
+        ("TerminalFlag=1", "TerminalFlag=0"),
+        ("TerminalOsType=0", "TerminalOsType=1"),
+    ):
+        changed = dict(headers)
+        changed["referer"] = REFERER.replace(old, new)
+        accepted = provision._auth_request_from_http(changed, method, target, body)
+        assert accepted is not None and accepted.stbtype == STBTYPE
 
     injected_ua = dict(headers)
     injected_ua["user-agent"] = "ExampleTV/1.0\r\nInjected: yes"

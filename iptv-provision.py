@@ -804,16 +804,6 @@ def _auth_request_from_http(
             raise ProvisionError("Referer 中的 UserID 与鉴权表单不一致")
     if ref_fields.get("STBID"):
         referer_stbid = validate_text(ref_fields["STBID"], "Referer STBID", 128)
-    fixed_fields = {
-        "Action": "Login",
-        "TerminalFlag": "1",
-        "TerminalOsType": "0",
-    }
-    for name, expected in fixed_fields.items():
-        if name in ref_fields and ref_fields[name] != expected:
-            raise ProvisionError(
-                f"Referer 中的 {name} 与当前支持的挑战流程不一致"
-            )
     stbtype = ref_fields.get("stbtype")
     if not stbtype:
         raise ProvisionError("Referer 中缺少 stbtype，无法生成机顶盒型号")
