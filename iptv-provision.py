@@ -780,8 +780,6 @@ def _auth_request_from_http(
     serterminalno = validate_text(
         query_fields["serterminalno"], "serterminalno", 32
     )
-    if "ipVersion" in query_fields and query_fields["ipVersion"] != "4":
-        raise ProvisionError("auth.jsp 的 ipVersion 与当前支持的登录流程不一致")
     user_agent = headers.get("user-agent")
     if not user_agent:
         raise ProvisionError("auth.jsp 缺少 User-Agent，无法生成机顶盒 UA")
@@ -1035,8 +1033,28 @@ def _check_unix_directory(path: Path) -> int:
     return st.st_uid
 
 
+def _expand_output_path(raw: str) -> Path:
+    """Expand ~/... ourselves so a failed stdin lookup cannot crash the run."""
+    if raw == "~" or (len(raw) > 1 and raw[0] == "~" and raw[1] in "/\\"):
+        try:
+            home = Path.home()
+        except RuntimeError as exc:
+            raise ProvisionError(
+                "无法确定用户主目录，请直接输入绝对路径作为输出目录"
+            ) from exc
+        rest = raw[2:].lstrip("/\\")
+        return home / rest if rest else home
+    try:
+        return Path(raw).expanduser()
+    except RuntimeError as exc:
+        raise ProvisionError(
+            f"无法展开输出目录 {raw!r} 中的 ~，请直接输入绝对路径"
+            "（例如 /Users/<用户名>/aaa）"
+        ) from exc
+
+
 def prepare_output_dir(raw: str, replace: bool) -> tuple[Path, int]:
-    original = Path(raw).expanduser()
+    original = _expand_output_path(raw)
     if original.is_symlink():
         raise ProvisionError("输出目录不能是符号链接")
     path = original if original.is_absolute() else (Path.cwd() / original)

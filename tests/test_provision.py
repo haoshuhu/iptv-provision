@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "iptv-provision.py"
@@ -222,7 +223,12 @@ def test_profile_validation() -> None:
     injected_ua["user-agent"] = "ExampleTV/1.0\r\nInjected: yes"
     rejected(injected_ua, target, "stb_ua")
 
-    rejected(headers, target.replace("ipVersion=4", "ipVersion=6"), "ipVersion")
+    # ipVersion is not an authentication criterion; a different value must
+    # not reject an otherwise valid captured auth request.
+    other_version = provision._auth_request_from_http(
+        headers, method, target.replace("ipVersion=4", "ipVersion=6"), body
+    )
+    assert other_version is not None
 
 
 def test_end_to_end(pcap: Path) -> None:
@@ -319,6 +325,24 @@ def test_file_permissions() -> None:
         assert "输出目录权限过宽" in result.stderr
 
 
+def test_output_path_expansion() -> None:
+    with tempfile.TemporaryDirectory(prefix="iptv-provision-home-") as temporary:
+        fake_home = Path(temporary)
+        with mock.patch.object(Path, "home", return_value=fake_home):
+            assert provision._expand_output_path("~/aaa/") == fake_home / "aaa"
+            assert provision._expand_output_path("~") == fake_home
+
+    with mock.patch.object(
+        Path, "expanduser", side_effect=RuntimeError("Could not determine home directory.")
+    ):
+        try:
+            provision._expand_output_path("~someone/else")
+        except provision.ProvisionError as exc:
+            assert "绝对路径" in str(exc)
+        else:
+            raise AssertionError("expected a ProvisionError for an unresolvable ~ path")
+
+
 def main() -> int:
     assert provision.recover_key(
         bytes.fromhex("00" * 8) + DES.new(KEY.encode(), DES.MODE_ECB).encrypt(provision.KNOWN_PLAINTEXT_BLOCK)
@@ -330,6 +354,7 @@ def main() -> int:
         pcap.write_bytes(pcap_bytes())
         test_end_to_end(pcap)
     test_file_permissions()
+    test_output_path_expansion()
     print("PASS: provisioning capture, key recovery, config output and guards")
     return 0
 
