@@ -38,7 +38,7 @@ set ethportmirror sourceport 2 destport 1 mirrordata 2 enable 0
 - 进交换机管理页，把 1 口设为“镜像源”、2 口设为“监控口”；
 - 电脑在 2 口上抓包即可。
 
-**方案 C：网络抓包器**
+**方案 C：网络抓包器 / 硬件 TAP**
 
 最土但最稳：用一台老式“网络抓包器”（不是交换机），把它的两个通信口分别接机顶盒和光猫，镜像口接抓包电脑的网卡，直接抓即可。并夕夕就有卖，十几块一个，关键词“iptv抓包”。
 
@@ -51,6 +51,13 @@ set ethportmirror sourceport 2 destport 1 mirrordata 2 enable 0
 >                          │
 >                       抓包电脑
 > ```
+
+**TAP 的镜像口是分方向的。** 常见带两个镜像口的 TAP，一个镜像口只导出“机顶盒 → 平台”的上行，另一个只导出“平台 → 机顶盒”的下行（以实际抓到的帧为准）：
+
+- **机顶盒一侧的镜像口**：能抓到 `GET .../getencrypttoken.jsp`、`POST .../auth.jsp` 等机顶盒发出的请求。**`iptv-provision.py` 只需要这一侧**，抓到这一侧就够了。
+- **服务器 / 光猫一侧的镜像口**：只看到平台返回给机顶盒的响应（`200`、`Set-Cookie: JSESSIONID` 等）。这里没有 `auth.jsp` 请求，也没有 `Authenticator`，`iptv-provision.py` 用不了；如果抓了半天发现只有 `ip.dst == 机顶盒 IP` 的帧、没有 `ip.src == 机顶盒 IP` 的帧，就是接在了这一侧。
+- 把 TAP 的两个**通信口**对调、而镜像线仍插在原来那个镜像口上，镜像方向也会跟着反过来：本来能抓到 `auth.jsp` 请求的口会变成只能抓到响应，于是又抓不到了。这不是脚本、网卡或驱动的问题，保持接在能看到“机顶盒发出请求”的那个镜像口即可。
+- 想要 Wireshark **同时看请求和响应**，需要把两个镜像口都接出来（通常要两张网卡，例如用 `mergecap` 合并），或换用支持双向镜像的 SPAN/TAP。只跑 `iptv-provision.py` 不需要双向，**一个上行镜像口就够**，不要为了“双向”把镜像线换到只有响应的服务器侧口。
 
 接好后记住两点：
 
@@ -194,6 +201,7 @@ des_key 是可完成同一鉴权的 DES 等价 8 位密钥；请用网关 check 
 - 网卡选错：应选镜像口，不是 Wi-Fi，也不是平时上网的网卡；可用 `--list` 重看列表。
 - Windows 镜像口常显示 `169.254.x.x` 或没有 IPv4，且没有默认网关，这是正常的；机顶盒关机时它还可能显示 `Disconnected`。脚本仍会选它并先监听。可用 `setup-windows-capture.cmd -PrepareOnly` 看脚本自动选了哪张网卡，再用 `-Interface` 纠正。
 - 镜像没生效：用 Wireshark 或 `tcpdump -i <网卡> -n` 确认镜像口上真能看到机顶盒流量；光猫命令返回成功不代表真的有流量。
+- 只有响应方向：如果 Wireshark / tshark 里只看到 `ip.dst == <机顶盒 IP>` 的响应，看不到 `ip.src == <机顶盒 IP>` 的请求，多半是 TAP 接在了服务器侧的镜像口。换到机顶盒侧镜像口；`iptv-provision.py` 只需要机顶盒发出的这一侧，不需要双向。
 - 机顶盒没重新鉴权：彻底断电再开机，或退出 EPG 重新进入；`--timeout` 默认只有 120 秒，可加长或设为 0。
 - 镜像口有多台机顶盒时：加 `--user-id <本户 UserID>`，只等目标账号；否则会取第一条 `auth.jsp`。
 - 默认 `--epg` 对不上你的网络：用 `--epg IP:端口` 指定 `auth.jsp` 的目的地址。
@@ -241,6 +249,19 @@ Windows cmd 下把 `python3` 换成 `py -3`，路径按 Windows 写法书写。W
 - `Authenticator` 能被 8 位十进制密钥解开，解密后的 `UserID` 与表单一致；Referer 若带 `UserID` / `STBID`，也要和解出来的对得上。
 
 窗口内只处理第一条符合 `--user-id` 的请求；未指定 `--user-id` 时处理捕获到的第一条 `auth.jsp` 请求。别的账号的请求会被跳过，程序继续等目标账号。生产环境建议指定 `--user-id`，避免镜像口同时存在多个机顶盒流量时取错对象。
+
+### 为什么只抓到机顶盒发出的单向包，就能补全 `user.conf`？
+
+因为 `user.conf` 的 11 项全部来自 **机顶盒 → EPG 的那一条 `auth.jsp` POST 请求**和它带的 `Authenticator`，不依赖平台回包。只要把机顶盒发出的这一侧抓全，就已经拿到了全部原料：
+
+- **请求 URL query**：`easip`、`networkid`、`serterminalno`（3 项）。
+- **请求 body 表单**：`UserID` → `user_id`，`StbIP` → `stb_ip`，`Authenticator` 用来解出其余身份字段并反推密钥。
+- **请求头**：`User-Agent` → `stb_ua`；`Referer` 的 query 里带 `stbtype` → `stbtype`。
+- **`Authenticator` 解密后的签名明文**：`Random$EncryToken$UserID$STBID$lan_ip$MAC$$CTC`，里面有 `STBID`、`lan_ip`、`MAC`；`des_key` 则由 `Authenticator` 的密文按 8 位十进制密钥枚举得到（见下文“关于恢复出的 des_key”）。挑战 `EncryToken` 和 8 位随机数也在这段明文里，只需用来校验，不必另外读挑战响应。
+
+按 11 项数：URL query 3 项 + 表单的 `UserID` / `StbIP` 2 项 + `Authenticator` 解出的 `stbid` / `lan_ip` / `mac` / `des_key` 4 项 + 请求头的 `stb_ua` / `stbtype` 2 项 = 11 项。
+
+平台在 `auth.jsp` 响应里返回的 `JSESSIONID`、`UserToken` 等是后续回看和门户激活用的会话，不在 `user.conf` 的 11 项里，生成配置不需要读它们。**服务器 → 机顶盒的响应方向**只有这些会话和页面，没有 `auth.jsp` 的 POST 请求，也就没有 `Authenticator` 和表单字段，单靠响应方向补不出 `user.conf`。所以对 `iptv-provision.py` 来说，抓到**机顶盒发出的上游请求方向**就已经完整，不需要双向镜像。
 
 ## 逐字段：这些值在抓包里都是哪来的？
 
