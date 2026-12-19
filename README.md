@@ -86,7 +86,7 @@ Windows 10/11 可以直接双击仓库根目录的 `setup-windows-capture.cmd`�
 
 1. 查找 Python 3.10+；没有就安装 Python 3.12.10（仅当前用户，下载后校验 SHA-256 和数字签名），再确认 `pycryptodome` 可用；
 2. 检查 Wireshark 的 `dumpcap.exe` 和 Npcap 驱动服务；未找到 Wireshark 时会下载官方安装包并打开安装向导，请保留向导里的 **Npcap** 勾选（免费版 Npcap 不支持静默安装，这一步必须手动确认）；
-3. 枚举已连接的物理以太网网卡，自动选择**没有默认网关**的那张作为镜像网卡；
+3. 枚举已启用的物理以太网网卡（包括暂时断开的），自动选择**没有默认网关**的那张作为镜像网卡；
 4. 打开管理员窗口，以该网卡启动实时抓包；结束后管理员窗口会停住，方便看结果或报错。
 
 在 cmd 或 PowerShell 中也可以带参数运行：
@@ -103,6 +103,7 @@ setup-windows-capture.cmd -UserId 100000000001 -Timeout 0 -OutDir D:\iptv-config
 ```
 
 - 镜像口在 Windows 里常常是 `169.254.x.x`（APIPA 自动私有地址）或没有 IPv4，也没有默认网关，这是正常的，不是网络故障。**不要选能上网、有默认网关的那张网卡**。
+- 机顶盒关机时，不少镜像器/交换机会让镜像口链路断开（`Get-NetAdapter` 显示 `Disconnected`、0 Mbps）。这是正常的：脚本仍会选定这个没有默认网关的口并先开始监听，等机顶盒开机后链路和流量会自动回来，**不要改选能上网的 `onelink`**。
 - 可用 `setup-windows-capture.cmd -PrepareOnly` 看脚本识别到了哪张网卡。自动选择不对时，用 `-Interface` 填 `Get-NetAdapter` 里的网卡名（例如“以太网”），或填 `dumpcap -D` 的 `\Device\NPF_...` 设备路径；也支持 `-Interface "\Device\NPF_Loopback"` 做回环验证。
 - 实时抓包需要管理员权限：脚本会打开新的管理员窗口，弹出 UAC 时选“是”。`-PrepareOnly` 本身不需要管理员，只有在安装 Wireshark 时才会弹 UAC。
 - 其它参数：`-Epg IP:端口`、`-Timeout 秒`、`-OutDir 目录`、`-Replace`，含义与 `iptv-provision.py` 的对应参数一致（PowerShell 参数用单横线）；`-NoPause` 让管理员窗口在抓包结束后自动关闭。
@@ -191,7 +192,7 @@ des_key 是可完成同一鉴权的 DES 等价 8 位密钥；请用网关 check 
 ### 抓不到请求时先查这几项
 
 - 网卡选错：应选镜像口，不是 Wi-Fi，也不是平时上网的网卡；可用 `--list` 重看列表。
-- Windows 镜像口常显示 `169.254.x.x` 或没有 IPv4，且没有默认网关，这是正常的；可用 `setup-windows-capture.cmd -PrepareOnly` 看脚本自动选了哪张网卡，再用 `-Interface` 纠正。
+- Windows 镜像口常显示 `169.254.x.x` 或没有 IPv4，且没有默认网关，这是正常的；机顶盒关机时它还可能显示 `Disconnected`。脚本仍会选它并先监听。可用 `setup-windows-capture.cmd -PrepareOnly` 看脚本自动选了哪张网卡，再用 `-Interface` 纠正。
 - 镜像没生效：用 Wireshark 或 `tcpdump -i <网卡> -n` 确认镜像口上真能看到机顶盒流量；光猫命令返回成功不代表真的有流量。
 - 机顶盒没重新鉴权：彻底断电再开机，或退出 EPG 重新进入；`--timeout` 默认只有 120 秒，可加长或设为 0。
 - 镜像口有多台机顶盒时：加 `--user-id <本户 UserID>`，只等目标账号；否则会取第一条 `auth.jsp`。

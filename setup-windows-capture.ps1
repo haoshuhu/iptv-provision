@@ -414,7 +414,11 @@ function Ensure-Wireshark {
 function Get-PhysicalEthernetAdapters {
     $result = @()
     $adapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object {
-        $_.Status -eq 'Up' -and $_.HardwareInterface -and $_.NdisPhysicalMedium -eq 14
+        # Do not require Status -eq 'Up'.  Many mirror taps/switches drop the
+        # mirror link when the STB is powered off.  dumpcap can still listen
+        # on that device and will receive traffic once the link comes back.
+        $_.HardwareInterface -and $_.NdisPhysicalMedium -eq 14 -and
+        $_.AdminStatus -eq 'Up' -and $_.Status -ne 'Not Present'
     })
     foreach ($adapter in $adapters) {
         $ipv4 = @()
@@ -437,6 +441,7 @@ function Get-PhysicalEthernetAdapters {
             Description = $adapter.InterfaceDescription
             IfIndex = $adapter.ifIndex
             Guid = ([string]$adapter.InterfaceGuid).Trim()
+            Status = $adapter.Status
             LinkSpeed = $adapter.LinkSpeed
             IPv4 = @($ipv4)
             Gateway = @($gateways)
@@ -453,7 +458,7 @@ function Format-AdapterLine {
     if (@($Adapter.IPv4).Count -gt 0) { $ipv4Text = (@($Adapter.IPv4) -join ', ') }
     $gatewayText = '无默认网关'
     if (@($Adapter.Gateway).Count -gt 0) { $gatewayText = '网关 ' + (@($Adapter.Gateway) -join ', ') }
-    return ("{0} ({1})  IPv4: {2}; {3}; 链路: {4}" -f $Adapter.Name, $Adapter.Description, $ipv4Text, $gatewayText, $Adapter.LinkSpeed)
+    return ("{0} ({1})  IPv4: {2}; {3}; 状态: {4}; 链路: {5}" -f $Adapter.Name, $Adapter.Description, $ipv4Text, $gatewayText, $Adapter.Status, $Adapter.LinkSpeed)
 }
 
 function Resolve-CaptureDevice {
@@ -483,7 +488,7 @@ function Resolve-CaptureDevice {
         })
         if ($hits.Count -eq 0) {
             $available = @($Adapters | ForEach-Object { $_.Name }) -join ', '
-            throw "找不到名为「$wanted」的已连接物理以太网网卡。可选：$available"
+            throw "找不到名为「$wanted」的物理以太网网卡。可选：$available"
         }
         if ($hits.Count -gt 1) {
             throw "「$wanted」匹配到多张网卡，请改用更精确的网卡名称或 \Device\NPF_ 设备路径。"
@@ -505,7 +510,7 @@ function Resolve-CaptureDevice {
     $chosen = $null
     if ($auto.Count -eq 1) {
         $chosen = $auto[0]
-        Write-Info "已自动识别镜像网卡（唯一没有默认网关的已连接以太网口）：$($chosen.Name)"
+        Write-Info "已自动识别镜像网卡（唯一没有默认网关的物理以太网口，当前状态：$($chosen.Status)）：$($chosen.Name)"
     } elseif ($AllowPrompt) {
         Write-Host ""
         Write-Host "   检测到多张可用以太网网卡，请选择接着机顶盒镜像口的那一张：" -ForegroundColor Yellow
@@ -530,7 +535,7 @@ function Resolve-CaptureDevice {
         }
         if (-not $chosen) { throw "没有选择有效的镜像网卡。也可以用 -Interface <网卡名称> 指定。" }
     } else {
-        Write-Info "检测到的已连接物理以太网网卡："
+        Write-Info "检测到的物理以太网网卡："
         foreach ($adapter in $Adapters) {
             Write-Info ("  " + (Format-AdapterLine -Adapter $adapter))
         }
@@ -636,9 +641,9 @@ function Invoke-Setup {
     Write-Step "识别机顶盒镜像网卡"
     $adapters = @(Get-PhysicalEthernetAdapters)
     if ($adapters.Count -eq 0) {
-        throw "没有找到已连接的物理以太网网卡。请确认接镜像口的网线已插好，且网卡没有被禁用。"
+        throw "没有找到可用的物理以太网网卡。请确认有线网卡已启用，且没有在设备管理器中被禁用。"
     }
-    Write-Info "当前已连接的物理以太网网卡："
+    Write-Info "当前可用的物理以太网网卡："
     for ($i = 0; $i -lt $adapters.Count; $i++) {
         $adapter = $adapters[$i]
         $marker = ''
@@ -662,6 +667,9 @@ function Invoke-Setup {
     }
     if (-not $resolved) { throw "未能确定镜像网卡，请用 -Interface <网卡名称> 指定。" }
     Write-Ok "开始抓包将使用：$($resolved.Description)"
+    if ($resolved.Adapter -and $resolved.Adapter.Status -ne 'Up') {
+        Write-Info "镜像网卡当前状态为 $($resolved.Adapter.Status)（机顶盒关机时镜像链路断开是正常的）。仍会先开始监听，机顶盒开机后流量会自动出现。"
+    }
 
     $pythonArgs = @('--iface', $resolved.Device)
     if ($UserId) { $pythonArgs += @('--user-id', $UserId) }
