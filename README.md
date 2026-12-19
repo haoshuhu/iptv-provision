@@ -6,6 +6,8 @@
 
 用本工具只有一条路：先按“环境准备”接好端口镜像，再按“快速开始”启动程序，工具会直接监听镜像网卡上的 `auth.jsp` 请求并生成 `user.conf`，不用打开 Wireshark，也不用保存抓包文件。文末的“传统抓包”只用于在 Wireshark 里手动检索关键词，不接入本工具。
 
+**Windows 用户**可以直接双击 `setup-windows-capture.cmd`：脚本会准备 Python/pycryptodome、检查 Wireshark/Npcap、自动识别接镜像口的以太网卡并启动抓包。详见下面“环境准备 → 3. Windows 一键准备”。
+
 ## 环境准备
 
 ### 1. 硬件接线：先让本机网卡看到机顶盒的流量
@@ -78,6 +80,34 @@ py -3 -m pip install -r requirements.txt
 
 不需要安装 Wireshark 的图形界面也可以，只要 `dumpcap.exe` 和 Npcap 驱动存在。`--pcap` 读取已有抓包文件时不需要实时抓包权限。
 
+### 3. Windows 一键准备（推荐）
+
+Windows 10/11 可以直接双击仓库根目录的 `setup-windows-capture.cmd`（它调用同目录的 `setup-windows-capture.ps1`），不用手工执行 pip。脚本会：
+
+1. 查找 Python 3.10+；没有就安装 Python 3.12.10（仅当前用户，下载后校验 SHA-256 和数字签名），再确认 `pycryptodome` 可用；
+2. 检查 Wireshark 的 `dumpcap.exe` 和 Npcap 驱动服务；未找到 Wireshark 时会下载官方安装包并打开安装向导，请保留向导里的 **Npcap** 勾选（免费版 Npcap 不支持静默安装，这一步必须手动确认）；
+3. 枚举已连接的物理以太网网卡，自动选择**没有默认网关**的那张作为镜像网卡；
+4. 打开管理员窗口，以该网卡启动实时抓包；结束后管理员窗口会停住，方便看结果或报错。
+
+在 cmd 或 PowerShell 中也可以带参数运行：
+
+```bat
+rem 只构建/检查环境并显示将使用的镜像网卡，不启动抓包
+setup-windows-capture.cmd -PrepareOnly
+
+rem 明确指定镜像网卡（网卡名称，或 dumpcap -D 的设备路径）
+setup-windows-capture.cmd -Interface "以太网"
+
+rem 其余参数交给 iptv-provision.py
+setup-windows-capture.cmd -UserId 100000000001 -Timeout 0 -OutDir D:\iptv-config
+```
+
+- 镜像口在 Windows 里常常是 `169.254.x.x`（APIPA 自动私有地址）或没有 IPv4，也没有默认网关，这是正常的，不是网络故障。**不要选能上网、有默认网关的那张网卡**。
+- 可用 `setup-windows-capture.cmd -PrepareOnly` 看脚本识别到了哪张网卡。自动选择不对时，用 `-Interface` 填 `Get-NetAdapter` 里的网卡名（例如“以太网”），或填 `dumpcap -D` 的 `\Device\NPF_...` 设备路径；也支持 `-Interface "\Device\NPF_Loopback"` 做回环验证。
+- 实时抓包需要管理员权限：脚本会打开新的管理员窗口，弹出 UAC 时选“是”。`-PrepareOnly` 本身不需要管理员，只有在安装 Wireshark 时才会弹 UAC。
+- 其它参数：`-Epg IP:端口`、`-Timeout 秒`、`-OutDir 目录`、`-Replace`，含义与 `iptv-provision.py` 的对应参数一致（PowerShell 参数用单横线）；`-NoPause` 让管理员窗口在抓包结束后自动关闭。
+- 环境装好后仍可双击 `iptv-provision.cmd` 走原来的交互流程；如果 Python 尚未安装，它会提示先运行一键脚本。
+
 ## 快速开始
 
 整个过程是：**接好镜像 → 启动程序 → 选镜像网卡 → 确认输出目录 → 让机顶盒断电重启 → 得到 `user.conf`**。
@@ -102,7 +132,7 @@ python3 iptv-provision.py
 python3 iptv-provision.py
 ```
 
-**Windows**：双击 `iptv-provision.cmd`；无参数启动时它会请求 UAC 提升，并在抓包结束后保留窗口。也可以在管理员 cmd 中执行：
+**Windows（推荐）**：双击 `setup-windows-capture.cmd`。它会先准备 Python/pycryptodome、检查 Wireshark/Npcap，再自动识别镜像网卡并打开管理员抓包窗口（详见“环境准备 → 3. Windows 一键准备”）。环境已就绪后，也可以双击 `iptv-provision.cmd`；无参数启动时它会请求 UAC 提升，并在抓包结束后保留窗口。也可以在管理员 cmd 中执行：
 
 ```cmd
 py -3 iptv-provision.py
@@ -122,7 +152,7 @@ macOS / Linux 上程序可能会提示输入 `sudo` 密码（抓包需要管理�
 请选择抓包网卡编号或名称：
 ```
 
-不是 Wi-Fi，也不是平时上网的网卡。不确定有哪些接口时，可以先执行 `python3 iptv-provision.py --list` 看一眼（Windows 用 `py -3`）。
+不是 Wi-Fi，也不是平时上网的网卡。不确定有哪些接口时，可以先执行 `python3 iptv-provision.py --list` 看一眼（Windows 用 `py -3`）。Windows 的网卡编号可能每次枚举都变化，不能把上一次 `--list` 的编号用于下一次启动；请用 `setup-windows-capture.cmd` 自动识别，或用 `--iface "以太网"` / `--iface "\Device\NPF_..."` 按名称指定。
 
 ### 第 4 步：确认输出目录
 
@@ -161,6 +191,7 @@ des_key 是可完成同一鉴权的 DES 等价 8 位密钥；请用网关 check 
 ### 抓不到请求时先查这几项
 
 - 网卡选错：应选镜像口，不是 Wi-Fi，也不是平时上网的网卡；可用 `--list` 重看列表。
+- Windows 镜像口常显示 `169.254.x.x` 或没有 IPv4，且没有默认网关，这是正常的；可用 `setup-windows-capture.cmd -PrepareOnly` 看脚本自动选了哪张网卡，再用 `-Interface` 纠正。
 - 镜像没生效：用 Wireshark 或 `tcpdump -i <网卡> -n` 确认镜像口上真能看到机顶盒流量；光猫命令返回成功不代表真的有流量。
 - 机顶盒没重新鉴权：彻底断电再开机，或退出 EPG 重新进入；`--timeout` 默认只有 120 秒，可加长或设为 0。
 - 镜像口有多台机顶盒时：加 `--user-id <本户 UserID>`，只等目标账号；否则会取第一条 `auth.jsp`。
@@ -192,7 +223,7 @@ python3 iptv-provision.py --iface 1 --user-id 100000000001 \
   --out-dir "$HOME/.config/iptv-gateway" --timeout 120
 ```
 
-Windows cmd 下把 `python3` 换成 `py -3`，路径按 Windows 写法书写。
+Windows cmd 下把 `python3` 换成 `py -3`，路径按 Windows 写法书写。Windows 上不要直接照抄示例里的编号 `1`：dumpcap 每次枚举的编号可能变化，改为 `--iface "以太网"`，或让一键脚本自动识别。
 
 ## 它抓什么
 
@@ -282,7 +313,19 @@ python3 tests/simulate_auth.py
 
 同一主机发往自身地址的合成 TCP 请求通常只经过回环网卡，不会出现在物理网卡上。如果要在物理网卡上验证合成请求，必须从另一台主机发送，或使用需要管理员权限的原始包注入；本仓库附带的模拟器仅用于回环验证。
 
-Windows 的 `dumpcap` 路径按 Wireshark/Npcap 的标准参数实现，但当前开发环境没有 Windows 主机，Windows 实机抓包尚未在这里验证。
+Windows 上回环抓包用 Npcap 的 `\Device\NPF_Loopback`（`dumpcap -D` 中显示为 `Adapter for loopback traffic capture`）。在仓库目录打开终端 A：
+
+```powershell
+.\setup-windows-capture.cmd -Interface "\Device\NPF_Loopback" -Epg 127.0.0.1:33200 -OutDir C:\Temp\iptv-provision-test -Timeout 30
+```
+
+在另一个普通终端 B：
+
+```powershell
+py -3 tests\simulate_auth.py
+```
+
+管理员抓包窗口会显示捕获和生成结果。Windows 的回环实时抓包已实测通过（见“验证记录”）；真实线路仍应选择接镜像口的那张物理以太网网卡，不要用回环设备。
 
 ## 测试
 
@@ -290,9 +333,19 @@ Windows 的 `dumpcap` 路径按 Wireshark/Npcap 的标准参数实现，但当�
 python3 tests/test_provision.py
 ```
 
+Windows 下用 `py -3 tests\test_provision.py`。
+
 测试会构造一个乱序 TCP 分段的合成 pcap，验证：网卡列表解析、HTTP 与 TCP 重组、UserID 过滤、型号和 UA 提取、缺失或非法资料拒绝、密钥枚举、`user.conf` 的十一项字段和文件权限、已有配置保护。没有安装 `pycryptodome` 时测试会跳过（退出码 77）。
 
 ## 验证记录
+
+2026-12-19 Windows 实机验证（Windows 10 企业版 LTSC 1809 x64，Python 3.12.10，pycryptodome 4.8.0，Wireshark 4.6.10，Npcap 1.90）：
+
+- `tests\test_provision.py` 通过。
+- 在管理员窗口用 dumpcap 在 Npcap 回环设备 `\Device\NPF_Loopback` 上实时抓包，`tests\simulate_auth.py` 合成的 `auth.jsp` 请求成功生成 `user.conf`。
+- `setup-windows-capture.cmd -PrepareOnly` 通过：自动识别出没有默认网关的 `以太网` 镜像口（IPv4 169.254.106.16/16，100 Mbps）；经一键脚本指定回环设备也通过了端到端验证。
+- `以太网` 镜像口用 dumpcap 试抓 6 秒收到 5909 帧，确认镜像方向有流量（测试抓包已删除、未提交）。
+- 本轮修复了 Windows 下 dumpcap 网卡列表的 UTF-8 解码/控制台输出、缺少 `os.fchmod` 时的写文件，以及管理员创建输出目录后的 ACL；新增了 Windows 一键环境脚本。
 
 2026-12-16 的合成鉴权包验证：
 

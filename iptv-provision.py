@@ -331,12 +331,18 @@ def find_capture_backend() -> CaptureBackend:
     raise ProvisionError("未找到 tcpdump 或 dumpcap，无法抓包")
 
 
-def _run_text(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess[str]:
+def _run_text(
+    argv: list[str],
+    timeout: float = 15,
+    *,
+    encoding: Optional[str] = None,
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             argv,
             capture_output=True,
             text=True,
+            encoding=encoding,
             errors="replace",
             timeout=timeout,
             check=False,
@@ -427,7 +433,13 @@ def _macos_hardware_ports() -> dict[str, str]:
 
 
 def list_interfaces(backend: CaptureBackend) -> list[CaptureInterface]:
-    proc = _run_text([backend.executable, "-D"])
+    # dumpcap emits UTF-8 even when Python's locale encoding is a legacy
+    # Windows code page (for example cp936).  Decode it explicitly so
+    # non-ASCII adapter names such as "以太网" are usable for --iface.
+    proc = _run_text(
+        [backend.executable, "-D"],
+        encoding="utf-8" if backend.kind == "dumpcap" else None,
+    )
     if proc.returncode:
         message = (proc.stderr or proc.stdout).strip()
         raise ProvisionError(f"{backend.label} 无法列出接口：{message}")
@@ -1063,7 +1075,15 @@ def prepare_output_dir(raw: str, replace: bool) -> tuple[Path, int]:
         owner = _check_unix_directory(path)
     else:
         try:
-            path.mkdir(parents=True, mode=0o700)
+            if os.name == "posix":
+                path.mkdir(parents=True, mode=0o700)
+            else:
+                # Python 3.12.10+ translates a non-default mode into an
+                # explicit Windows DACL.  When the tool was started elevated,
+                # its owner becomes BUILTIN\Administrators and the normal
+                # account is left without access to its own output directory.
+                # Inherit the profile directory's ACL on Windows instead.
+                path.mkdir(parents=True)
         except OSError as exc:
             raise ProvisionError("无法创建输出目录") from exc
         if os.name == "posix":
@@ -1093,8 +1113,10 @@ def write_user_conf(out_dir: Path, owner: int, data: bytes) -> Path:
     fd, temporary = tempfile.mkstemp(prefix=".user.conf.", dir=out_dir)
     temp_path = Path(temporary)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as handle:
+            fd = -1
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -1378,6 +1400,15 @@ def resolve_output_dir(args: argparse.Namespace) -> tuple[Path, int]:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    # A legacy Windows console code page cannot encode every adapter name.
+    # Never let an operator-facing status line fail the capture because of it.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.timeout < 0:
